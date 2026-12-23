@@ -132,17 +132,27 @@ describe('modern comments', () => {
 
     const parsed = await parseComments(legacy)
     expect(parsed.comments).toHaveLength(2)
-    expect(parsed.comments.every((comment) => /^[0-9A-F]{8}$/.test(comment.paraId))).toBe(true)
-    expect(new Set(parsed.comments.map((comment) => comment.paraId)).size).toBe(2)
-    expect(parsed.comments.every((comment) => comment.durableId && /^[0-9A-F]{8}$/.test(comment.durableId))).toBe(true)
+    expect(parsed.comments.every((comment) => comment.paraId === '')).toBe(true)
+    expect(parsed.comments.every((comment) => !comment.durableId)).toBe(true)
 
     const generated = buildModernCommentParts(parsed)
-    for (const comment of parsed.comments) {
-      expect(generated['word/comments.xml']).toContain(`w14:paraId="${comment.paraId}"`)
-      expect(generated['word/commentsExtended.xml']).toContain(`w15:paraId="${comment.paraId}"`)
-      expect(generated['word/commentsIds.xml']).toContain(`w16cid:paraId="${comment.paraId}"`)
-      expect(generated['word/commentsIds.xml']).toContain(`w16cid:durableId="${comment.durableId}"`)
-      expect(generated['word/commentsExtensible.xml']).toContain(`w16cex:durableId="${comment.durableId}"`)
+    const generatedParaIds = [...generated['word/comments.xml'].matchAll(/w14:paraId="([^"]*)"/g)].map(
+      (match) => match[1],
+    )
+    const generatedDurableIds = [...generated['word/commentsIds.xml'].matchAll(/w16cid:durableId="([^"]*)"/g)].map(
+      (match) => match[1],
+    )
+    expect(generatedParaIds).toHaveLength(2)
+    expect(generatedParaIds.every((paraId) => /^[0-9A-F]{8}$/.test(paraId))).toBe(true)
+    expect(new Set(generatedParaIds).size).toBe(2)
+    expect(generatedDurableIds).toHaveLength(2)
+    expect(generatedDurableIds.every((durableId) => /^[0-9A-F]{8}$/.test(durableId))).toBe(true)
+    for (const paraId of generatedParaIds) {
+      expect(generated['word/commentsExtended.xml']).toContain(`w15:paraId="${paraId}"`)
+      expect(generated['word/commentsIds.xml']).toContain(`w16cid:paraId="${paraId}"`)
+    }
+    for (const durableId of generatedDurableIds) {
+      expect(generated['word/commentsExtensible.xml']).toContain(`w16cex:durableId="${durableId}"`)
     }
     expect(generated['word/commentsExtended.xml']).not.toMatch(/w15:paraId=""/)
     expect(generated['word/commentsIds.xml']).not.toMatch(/w16cid:(paraId|durableId)=""/)
@@ -202,5 +212,93 @@ describe('modern comments', () => {
       expect(generated['word/commentsExtended.xml']).toContain(`w15:paraId="${paraId}"`)
       expect(generated['word/commentsIds.xml']).toContain(`w16cid:paraId="${paraId}"`)
     }
+  })
+
+  it('treats unrelated legacy comments numbered 0 as a deletion and an addition', async () => {
+    const baseSource = await buildDocx({
+      title: 'MSA',
+      creator: 'Test',
+      paragraphs: [{ text: 'The liability cap is six months of fees.', comments: [0] }],
+      comments: [
+        {
+          id: 0,
+          paraId: 'AAAABBBB',
+          durableId: 'D0000001',
+          author: 'Ada Counsel',
+          initials: 'AC',
+          date: '2026-01-10T12:00:00Z',
+          text: 'Please confirm the cap.',
+          anchorText: 'The liability cap is six months of fees.',
+        },
+      ],
+    })
+    const revisedSource = await buildDocx({
+      title: 'MSA',
+      creator: 'Test',
+      paragraphs: [{ text: 'Notices go to legal@example.com.', comments: [0] }],
+      comments: [
+        {
+          id: 0,
+          paraId: 'CCCCDDDD',
+          durableId: 'D0000002',
+          author: 'Ben Client',
+          initials: 'BC',
+          date: '2026-02-02T09:00:00Z',
+          text: 'Confirm notice addresses.',
+          anchorText: 'Notices go to legal@example.com.',
+        },
+      ],
+    })
+
+    const toLegacy = async (bytes: Uint8Array) => {
+      const pkg = await readDocx(bytes)
+      const commentsXml = (getText(pkg, 'word/comments.xml') ?? '').replace(/\s+w14:paraId="[^"]*"/g, '')
+      setText(pkg, 'word/comments.xml', commentsXml)
+      pkg.files.delete('word/commentsExtended.xml')
+      pkg.files.delete('word/commentsIds.xml')
+      pkg.files.delete('word/commentsExtensible.xml')
+      return writeDocx(pkg)
+    }
+
+    const baseLegacy = await toLegacy(baseSource)
+    const revisedLegacy = await toLegacy(revisedSource)
+    const base = await parseComments(baseLegacy)
+    const revised = await parseComments(revisedLegacy)
+
+    expect(base.comments).toHaveLength(1)
+    expect(revised.comments).toHaveLength(1)
+    expect(base.comments[0]?.id).toBe('0')
+    expect(revised.comments[0]?.id).toBe('0')
+    expect(base.comments[0]?.paraId).toBe('')
+    expect(revised.comments[0]?.paraId).toBe('')
+    expect(base.comments[0]?.durableId).toBeUndefined()
+    expect(revised.comments[0]?.durableId).toBeUndefined()
+
+    const report = diffComments(base, revised, { baseName: 'base.docx', revisedName: 'revised.docx' })
+    expect(report.summary.deleted).toBe(1)
+    expect(report.summary.added).toBe(1)
+    expect(report.summary.edited).toBe(0)
+    expect(report.changes.map((change) => change.kind).sort()).toEqual(['added', 'deleted'])
+    expect(report.changes.find((change) => change.kind === 'deleted')?.text).toBe('Please confirm the cap.')
+    expect(report.changes.find((change) => change.kind === 'added')?.text).toBe('Confirm notice addresses.')
+
+    const reconciled = await reconcileComments(revisedLegacy, baseLegacy, revisedLegacy)
+    const restored = await readDocx(reconciled.bytes)
+    const restoredComments = getText(restored, 'word/comments.xml') ?? ''
+    const extended = getText(restored, 'word/commentsExtended.xml') ?? ''
+    const ids = getText(restored, 'word/commentsIds.xml') ?? ''
+    const extensible = getText(restored, 'word/commentsExtensible.xml') ?? ''
+    const paraIds = [...restoredComments.matchAll(/w14:paraId="([^"]+)"/g)].map((match) => match[1])
+    const durableIds = [...ids.matchAll(/w16cid:durableId="([^"]+)"/g)].map((match) => match[1])
+    expect(paraIds).toHaveLength(1)
+    expect(paraIds[0]).toMatch(/^[0-9A-F]{8}$/)
+    expect(durableIds).toHaveLength(1)
+    expect(durableIds[0]).toMatch(/^[0-9A-F]{8}$/)
+    expect(extended).toContain(`w15:paraId="${paraIds[0]}"`)
+    expect(ids).toContain(`w16cid:paraId="${paraIds[0]}"`)
+    expect(extensible).toContain(`w16cex:durableId="${durableIds[0]}"`)
+    expect(extended).not.toMatch(/w15:paraId=""/)
+    expect(ids).not.toMatch(/w16cid:(paraId|durableId)=""/)
+    expect(extensible).not.toMatch(/w16cex:durableId=""/)
   })
 })
