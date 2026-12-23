@@ -27,6 +27,8 @@ function matchComments(base: ParsedComment[], revised: ParsedComment[]): {
     }
   }
 
+  // Match only persistent identities that were present in the source documents.
+  // Empty IDs from legacy comments must not pair unrelated comments.
   tryMatch((a, b) => !!a.durableId && a.durableId === b.durableId)
   tryMatch((a, b) => !!a.paraId && a.paraId === b.paraId)
   tryMatch(
@@ -71,7 +73,9 @@ export function diffComments(
   const changes: CommentChange[] = []
   let unchanged = 0
 
-  const baseByPara = new Map(base.comments.map((comment) => [comment.paraId, comment]))
+  const baseByPara = new Map(
+    base.comments.filter((comment) => comment.paraId).map((comment) => [comment.paraId, comment]),
+  )
 
   for (const pair of pairs) {
     const textChanged = normalize(pair.base.text) !== normalize(pair.revised.text)

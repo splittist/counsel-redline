@@ -144,10 +144,12 @@ export function parseCommentsFromPackage(pkg: DocxPackage): CommentSnapshot {
     }
   }
 
-  const identified = assignCommentIdentifiers(comments)
+  // Leave missing paraId / durableId empty. Synthetic values are allocated only
+  // when writing or reconciling modern comment parts, so document-local legacy
+  // comment numbers cannot be treated as cross-document identities.
   return {
-    comments: identified,
-    threads: buildCommentThreads(identified),
+    comments,
+    threads: buildCommentThreads(comments),
     hasCommentsPart: !!commentsXml,
     hasExtended: !!extendedXml,
     hasIds: !!idsXml,
