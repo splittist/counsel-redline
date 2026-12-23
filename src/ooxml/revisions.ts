@@ -66,42 +66,58 @@ function convertDeletedText(node: XmlNode): void {
   for (const child of [...childElements(node)]) convertDeletedText(child)
 }
 
-function paragraphMarkRevision(paragraph: XmlElement, mode: 'accept' | 'reject'): 'ins' | 'del' | null {
+function paragraphMarkElement(paragraph: XmlElement): XmlElement | null {
   const pPr = childElements(paragraph).find((el) => localName(el) === 'pPr')
   if (!pPr) return null
   const rPr = childElements(pPr).find((el) => localName(el) === 'rPr')
   if (!rPr) return null
-  const mark = childElements(rPr).find((el) => localName(el) === 'ins' || localName(el) === 'del')
-  if (!mark) return null
-  const kind = localName(mark) as 'ins' | 'del'
-  const removeMark =
-    (mode === 'accept' && kind === 'del') || (mode === 'reject' && kind === 'ins')
-  if (!removeMark) {
-    removeNode(mark)
-    return null
-  }
-  return kind
+  return childElements(rPr).find((el) => localName(el) === 'ins' || localName(el) === 'del') ?? null
 }
 
-function mergeWithNextParagraph(paragraph: XmlElement): void {
+function shouldConsumeParagraphMark(kind: string, mode: 'accept' | 'reject'): boolean {
+  return (mode === 'accept' && kind === 'del') || (mode === 'reject' && kind === 'ins')
+}
+
+function stripParagraphMarkRevisions(paragraph: XmlElement): void {
+  const pPr = childElements(paragraph).find((el) => localName(el) === 'pPr')
+  const rPr = pPr ? childElements(pPr).find((el) => localName(el) === 'rPr') : undefined
+  if (!rPr) return
+  for (const mark of childElements(rPr)) {
+    if (localName(mark) === 'ins' || localName(mark) === 'del') removeNode(mark)
+  }
+}
+
+function nextParagraphSibling(paragraph: XmlElement): XmlElement | null {
   let next = paragraph.nextSibling
   while (next && !isElement(next)) next = next.nextSibling
-  if (!next || !isElement(next) || localName(next) !== 'p') {
-    const pPr = childElements(paragraph).find((el) => localName(el) === 'pPr')
-    const rPr = pPr ? childElements(pPr).find((el) => localName(el) === 'rPr') : undefined
-    if (rPr) {
-      for (const mark of childElements(rPr)) {
-        if (localName(mark) === 'ins' || localName(mark) === 'del') removeNode(mark)
-      }
-    }
-    return
+  if (!next || !isElement(next) || localName(next) !== 'p') return null
+  return next
+}
+
+function mergeWithNextParagraph(paragraph: XmlElement): boolean {
+  const next = nextParagraphSibling(paragraph)
+  if (!next) {
+    stripParagraphMarkRevisions(paragraph)
+    return false
   }
+  const currentPPr = childElements(paragraph).find((el) => localName(el) === 'pPr')
   const nextPPr = childElements(next).find((el) => localName(el) === 'pPr')
+  if (currentPPr) removeNode(currentPPr)
+  if (nextPPr) paragraph.insertBefore(nextPPr, paragraph.firstChild)
   for (const child of [...childElements(next)]) {
-    if (child === nextPPr) continue
+    if (localName(child) === 'pPr') continue
     paragraph.appendChild(child)
   }
   removeNode(next)
+  return true
+}
+
+function isDeferredRevisionMarker(node: XmlElement): boolean {
+  const parent = node.parentNode
+  if (!isElement(parent)) return false
+  const parentName = localName(parent)
+  // Paragraph-mark revisions live under pPr/rPr; row revisions live under trPr.
+  return parentName === 'rPr' || parentName === 'trPr'
 }
 
 function resolveContent(node: XmlNode, mode: 'accept' | 'reject'): void {
@@ -126,16 +142,13 @@ function resolveContent(node: XmlNode, mode: 'accept' | 'reject'): void {
   }
 
   if ((mode === 'accept' && DELETE_ON_ACCEPT.has(name)) || (mode === 'reject' && DELETE_ON_REJECT.has(name))) {
-    // Paragraph-mark revisions live under pPr/rPr and are handled separately.
-    const parent = node.parentNode
-    if (isElement(parent) && localName(parent) === 'rPr') return
+    if (isDeferredRevisionMarker(node)) return
     removeNode(node)
     return
   }
 
   if ((mode === 'accept' && UNWRAP_ON_ACCEPT.has(name)) || (mode === 'reject' && UNWRAP_ON_REJECT.has(name))) {
-    const parent = node.parentNode
-    if (isElement(parent) && localName(parent) === 'rPr') return
+    if (isDeferredRevisionMarker(node)) return
     if (mode === 'reject') convertDeletedText(node)
     unwrap(node)
   }
@@ -181,8 +194,16 @@ function resolveParagraphMarks(root: XmlElement, mode: 'accept' | 'reject'): voi
   const paragraphs = descendants(root).filter((el) => localName(el) === 'p')
   for (const paragraph of paragraphs) {
     if (!paragraph.parentNode) continue
-    const kind = paragraphMarkRevision(paragraph, mode)
-    if (kind) mergeWithNextParagraph(paragraph)
+    while (paragraph.parentNode) {
+      const mark = paragraphMarkElement(paragraph)
+      if (!mark) break
+      const kind = localName(mark)
+      if (!shouldConsumeParagraphMark(kind, mode)) {
+        removeNode(mark)
+        break
+      }
+      if (!mergeWithNextParagraph(paragraph)) break
+    }
   }
 }
 
@@ -190,8 +211,8 @@ export function resolveRevisionsInXml(xml: string, mode: 'accept' | 'reject'): s
   const doc = parseXml(xml)
   const root = doc.documentElement
   if (!root) return xml
-  resolveContent(root, mode)
   resolveRowRevisions(root, mode)
+  resolveContent(root, mode)
   resolveParagraphMarks(root, mode)
   resolvePropertyChanges(root, mode)
   return serializeXml(doc)

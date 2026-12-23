@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { getBrowserEngine } from './engine/client'
 import { runComparisonJob } from './engine/pipeline'
 import { downloadBytes, downloadResultsZip, downloadText } from './export/download'
+import { disambiguateOutputFilename, duplicateOutputFilenameMessage } from './export/filenames'
 import { filesFromDrop, filesFromList, sampleToUploaded } from './files'
 import {
   consecutiveAndCumulative,
@@ -87,6 +88,14 @@ export default function App() {
   const recipeInput = useRef<HTMLInputElement>(null)
 
   const fileMap = useMemo(() => new Map(files.map((file) => [file.id, file])), [files])
+  const duplicateJobOutputs = useMemo(
+    () => duplicateOutputFilenameMessage(jobs.map((job) => job.outputFilename)),
+    [jobs],
+  )
+  const duplicateResultOutputs = useMemo(
+    () => duplicateOutputFilenameMessage(results.map((result) => result.outputFilename)),
+    [results],
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -147,6 +156,32 @@ export default function App() {
     setJobs((current) => current.map((job) => (job.id === id ? { ...job, ...patch } : job)))
   }
 
+  function updateJobFiles(id: string, patch: Pick<Partial<ComparisonJob>, 'baseFileId' | 'revisedFileId'>) {
+    setJobs((current) =>
+      current.map((job) => {
+        if (job.id !== id) return job
+        const next = { ...job, ...patch }
+        const previousBase = files.find((file) => file.id === job.baseFileId)
+        const previousRevised = files.find((file) => file.id === job.revisedFileId)
+        const nextBase = files.find((file) => file.id === next.baseFileId)
+        const nextRevised = files.find((file) => file.id === next.revisedFileId)
+        if (
+          previousBase &&
+          previousRevised &&
+          nextBase &&
+          nextRevised &&
+          job.outputFilename === defaultOutputName(previousBase, previousRevised)
+        ) {
+          next.outputFilename = disambiguateOutputFilename(
+            defaultOutputName(nextBase, nextRevised),
+            current.filter((item) => item.id !== id).map((item) => item.outputFilename),
+          )
+        }
+        return next
+      }),
+    )
+  }
+
   function addJob() {
     if (files.length < 2) return
     setJobs((current) => [
@@ -155,7 +190,10 @@ export default function App() {
         id: crypto.randomUUID(),
         baseFileId: files[0].id,
         revisedFileId: files[1].id,
-        outputFilename: defaultOutputName(files[0], files[1]),
+        outputFilename: disambiguateOutputFilename(
+          defaultOutputName(files[0], files[1]),
+          current.map((job) => job.outputFilename),
+        ),
         preCleanBase: settings.defaultPreCleanBase,
         preCleanRevised: settings.defaultPreCleanRevised,
         author: settings.author,
@@ -165,6 +203,10 @@ export default function App() {
 
   async function runJobs() {
     if (!jobs.length) return
+    if (duplicateJobOutputs) {
+      setProgress(duplicateJobOutputs)
+      return
+    }
     setBusy(true)
     setResults([])
     const engine = getBrowserEngine()
@@ -358,7 +400,11 @@ export default function App() {
             <button className="ghost" onClick={() => recipeInput.current?.click()}>
               Load recipe
             </button>
-            <button className="accent" onClick={() => void runJobs()} disabled={!jobs.length || busy || engineState !== 'ready'}>
+            <button
+              className="accent"
+              onClick={() => void runJobs()}
+              disabled={!jobs.length || busy || engineState !== 'ready' || !!duplicateJobOutputs}
+            >
               {busy ? 'Running…' : 'Run comparisons'}
             </button>
           </div>
@@ -387,7 +433,10 @@ export default function App() {
                 <div className="job-grid">
                   <label>
                     Base
-                    <select value={job.baseFileId} onChange={(event) => updateJob(job.id, { baseFileId: event.target.value })}>
+                    <select
+                      value={job.baseFileId}
+                      onChange={(event) => updateJobFiles(job.id, { baseFileId: event.target.value })}
+                    >
                       {files.map((file) => (
                         <option key={file.id} value={file.id}>
                           {file.relativePath || file.name}
@@ -399,7 +448,7 @@ export default function App() {
                     Revised
                     <select
                       value={job.revisedFileId}
-                      onChange={(event) => updateJob(job.id, { revisedFileId: event.target.value })}
+                      onChange={(event) => updateJobFiles(job.id, { revisedFileId: event.target.value })}
                     >
                       {files.map((file) => (
                         <option key={file.id} value={file.id}>
@@ -454,6 +503,7 @@ export default function App() {
             ))}
           </div>
         )}
+        {duplicateJobOutputs ? <p className="error-text">{duplicateJobOutputs}</p> : null}
         {progress ? <p className="progress">{progress}</p> : null}
       </section>
 
@@ -515,12 +565,17 @@ export default function App() {
           <h2>Results</h2>
           <button
             className="accent"
-            disabled={!results.length}
-            onClick={() => void downloadResultsZip(results, settings.includeCommentReportsInZip)}
+            disabled={!results.length || !!duplicateResultOutputs}
+            onClick={() => {
+              void downloadResultsZip(results, settings.includeCommentReportsInZip).catch((error: unknown) => {
+                setProgress(error instanceof Error ? error.message : String(error))
+              })
+            }}
           >
             Download All as ZIP
           </button>
         </div>
+        {duplicateResultOutputs ? <p className="error-text">{duplicateResultOutputs}</p> : null}
         {results.length === 0 ? (
           <p className="empty">Run the matrix to produce redlines, revision counts, and comment diff reports.</p>
         ) : (

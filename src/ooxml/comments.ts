@@ -6,9 +6,12 @@ import {
   descendants,
   localName,
   parseXml,
+  serializeXml,
   textOf,
   type XmlElement,
 } from './xml'
+
+const W14_NS = 'http://schemas.microsoft.com/office/word/2010/wordml'
 import { getText, readDocx, setText, writeDocx, type DocxPackage } from './zip'
 
 
@@ -141,7 +144,19 @@ export function parseCommentsFromPackage(pkg: DocxPackage): CommentSnapshot {
     }
   }
 
-  const byPara = new Map(comments.map((comment) => [comment.paraId, comment]))
+  const identified = assignCommentIdentifiers(comments)
+  return {
+    comments: identified,
+    threads: buildCommentThreads(identified),
+    hasCommentsPart: !!commentsXml,
+    hasExtended: !!extendedXml,
+    hasIds: !!idsXml,
+    hasExtensible: !!extensibleXml,
+  }
+}
+
+function buildCommentThreads(comments: ParsedComment[]): CommentThread[] {
+  const byPara = new Map(comments.filter((comment) => comment.paraId).map((comment) => [comment.paraId, comment]))
   const threads: CommentThread[] = []
   const repliesByParent = new Map<string, ParsedComment[]>()
   for (const comment of comments) {
@@ -155,15 +170,82 @@ export function parseCommentsFromPackage(pkg: DocxPackage): CommentSnapshot {
     if (comment.parentParaId && byPara.has(comment.parentParaId)) continue
     threads.push({ root: comment, replies: repliesByParent.get(comment.paraId) ?? [] })
   }
+  return threads
+}
 
-  return {
-    comments,
-    threads,
-    hasCommentsPart: !!commentsXml,
-    hasExtended: !!extendedXml,
-    hasIds: !!idsXml,
-    hasExtensible: !!extensibleXml,
+function normalizeHexId(value: string | undefined): string {
+  return (value ?? '').trim().toUpperCase()
+}
+
+function nextHexId(used: Set<string>, seed?: string): string {
+  let n = 1
+  const raw = (seed ?? '').trim()
+  if (/^[0-9]+$/.test(raw)) {
+    const parsed = Number.parseInt(raw, 10)
+    if (!Number.isNaN(parsed) && parsed > 0) n = parsed
+  } else {
+    const digits = raw.replace(/[^0-9A-Fa-f]/g, '')
+    if (digits) {
+      const parsed = Number.parseInt(digits.slice(-8), 16)
+      if (!Number.isNaN(parsed) && parsed > 0) n = parsed
+    }
   }
+  let candidate = n.toString(16).toUpperCase().padStart(8, '0')
+  while (used.has(candidate) || candidate === '00000000') {
+    n = (n + 1) >>> 0
+    if (n === 0) n = 1
+    candidate = n.toString(16).toUpperCase().padStart(8, '0')
+  }
+  used.add(candidate)
+  return candidate
+}
+
+export function assignCommentIdentifiers(comments: ParsedComment[]): ParsedComment[] {
+  const usedPara = new Set<string>()
+  const usedDurable = new Set<string>()
+  for (const comment of comments) {
+    const paraId = normalizeHexId(comment.paraId)
+    if (paraId) usedPara.add(paraId)
+    const durableId = normalizeHexId(comment.durableId)
+    if (durableId) usedDurable.add(durableId)
+  }
+
+  return comments.map((comment) => {
+    const existingPara = normalizeHexId(comment.paraId)
+    const paraId = existingPara || nextHexId(usedPara, comment.id)
+    const existingDurable = normalizeHexId(comment.durableId)
+    let durableId = existingDurable
+    if (!durableId) {
+      durableId = usedDurable.has(paraId) ? nextHexId(usedDurable, paraId) : paraId
+      usedDurable.add(durableId)
+    }
+    return {
+      ...comment,
+      paraId,
+      durableId,
+      parentParaId: comment.parentParaId ? normalizeHexId(comment.parentParaId) : comment.parentParaId,
+    }
+  })
+}
+
+export function stampCommentParaIds(commentsXml: string, comments: ParsedComment[]): string {
+  const identified = assignCommentIdentifiers(comments)
+  const byId = new Map(identified.map((comment) => [comment.id, comment]))
+  const doc = parseXml(commentsXml)
+  const root = doc.documentElement
+  if (!root) return commentsXml
+  if (!root.getAttribute('xmlns:w14')) root.setAttribute('xmlns:w14', W14_NS)
+
+  for (const el of childElements(root)) {
+    if (localName(el) !== 'comment') continue
+    const comment = byId.get(attr(el, 'id') ?? '')
+    if (!comment?.paraId) continue
+    const paragraphs = descendants(el).filter((node) => localName(node) === 'p')
+    const target = paragraphs[0]
+    if (!target || attr(target, 'paraId')) continue
+    target.setAttribute('w14:paraId', comment.paraId)
+  }
+  return serializeXml(doc)
 }
 
 export async function parseComments(bytes: Uint8Array): Promise<CommentSnapshot> {
@@ -179,12 +261,12 @@ function escapeXml(value: string): string {
 }
 
 export function buildModernCommentParts(snapshot: CommentSnapshot): Record<string, string> {
-  const comments = snapshot.comments
+  const comments = assignCommentIdentifiers(snapshot.comments)
   const commentsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
 ${comments
   .map((comment) => {
-    const paraId = comment.paraId || comment.id.padStart(8, '0')
+    const paraId = comment.paraId
     const runs = (comment.richText.length ? comment.richText : [{ text: comment.text }])
       .map((run) => {
         const rPr = [
@@ -215,7 +297,7 @@ ${comments
 ${comments
   .map((comment) => {
     const durable = comment.durableId || comment.paraId
-    return `  <w16cid:commentId w16cid:paraId="${escapeXml(comment.paraId)}" w16cid:durableId="${escapeXml(durable)}"/>`
+    return `  <w16cid:commentId w16cid:paraId="${escapeXml(comment.paraId)}" w16cid:durableId="${escapeXml(durable ?? '')}"/>`
   })
   .join('\n')}
 </w16cid:commentsIds>`
@@ -226,7 +308,7 @@ ${comments
   .map((comment) => {
     const durable = comment.durableId || comment.paraId
     const date = comment.dateUtc || comment.date || ''
-    return `  <w16cex:commentExtensible w16cex:durableId="${escapeXml(durable)}" w16cex:dateUtc="${escapeXml(date)}"/>`
+    return `  <w16cex:commentExtensible w16cex:durableId="${escapeXml(durable ?? '')}" w16cex:dateUtc="${escapeXml(date)}"/>`
   })
   .join('\n')}
 </w16cex:commentsExtensible>`
