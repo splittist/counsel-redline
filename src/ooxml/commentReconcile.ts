@@ -1,5 +1,10 @@
 import type { CommentSnapshot, ParsedComment } from '../types'
-import { buildModernCommentParts, parseCommentsFromPackage } from './comments'
+import {
+  assignCommentIdentifiers,
+  buildModernCommentParts,
+  parseCommentsFromPackage,
+  stampCommentParaIds,
+} from './comments'
 import { ensureCommentPackageParts } from './relationships'
 import {
   attr,
@@ -91,22 +96,46 @@ function enrich(output: CommentSnapshot, sources: CommentSnapshot[]): CommentSna
   }
 }
 
+function withAssignedIdentifiers(snapshot: CommentSnapshot): CommentSnapshot {
+  return { ...snapshot, comments: assignCommentIdentifiers(snapshot.comments) }
+}
+
+function commentsXmlMissingParaIds(commentsXml: string): boolean {
+  const doc = parseXml(commentsXml)
+  if (!doc.documentElement) return false
+  for (const el of descendants(doc.documentElement)) {
+    if (localName(el) !== 'comment') continue
+    const paragraphs = descendants(el).filter((node) => localName(node) === 'p')
+    if (paragraphs[0] && !attr(paragraphs[0], 'paraId')) return true
+  }
+  return false
+}
+
+function stampRetainedCommentParaIds(pkg: DocxPackage, snapshot: CommentSnapshot): boolean {
+  const commentsXml = getText(pkg, 'word/comments.xml')
+  if (!commentsXml || !snapshot.comments.length) return false
+  if (!commentsXmlMissingParaIds(commentsXml)) return false
+  setText(pkg, 'word/comments.xml', stampCommentParaIds(commentsXml, snapshot.comments))
+  return true
+}
+
 function fillMissingModernParts(pkg: DocxPackage, snapshot: CommentSnapshot): boolean {
-  const generated = buildModernCommentParts(snapshot)
-  let filled = false
-  if (!pkg.files.has('word/comments.xml') && snapshot.comments.length) {
+  const identified = withAssignedIdentifiers(snapshot)
+  const generated = buildModernCommentParts(identified)
+  let filled = stampRetainedCommentParaIds(pkg, identified)
+  if (!pkg.files.has('word/comments.xml') && identified.comments.length) {
     setText(pkg, 'word/comments.xml', generated['word/comments.xml'])
     filled = true
   }
-  if (snapshot.comments.length && !pkg.files.has('word/commentsExtended.xml')) {
+  if (identified.comments.length && !pkg.files.has('word/commentsExtended.xml')) {
     setText(pkg, 'word/commentsExtended.xml', generated['word/commentsExtended.xml'])
     filled = true
   }
-  if (snapshot.comments.length && !pkg.files.has('word/commentsIds.xml')) {
+  if (identified.comments.length && !pkg.files.has('word/commentsIds.xml')) {
     setText(pkg, 'word/commentsIds.xml', generated['word/commentsIds.xml'])
     filled = true
   }
-  if (snapshot.comments.length && !pkg.files.has('word/commentsExtensible.xml')) {
+  if (identified.comments.length && !pkg.files.has('word/commentsExtensible.xml')) {
     setText(pkg, 'word/commentsExtensible.xml', generated['word/commentsExtensible.xml'])
     filled = true
   }
@@ -114,7 +143,7 @@ function fillMissingModernParts(pkg: DocxPackage, snapshot: CommentSnapshot): bo
 }
 
 function restoreFromSources(pkg: DocxPackage, revised: CommentSnapshot, base: CommentSnapshot): CommentSnapshot {
-  const source = revised.comments.length ? revised : base
+  const source = withAssignedIdentifiers(revised.comments.length ? revised : base)
   const generated = buildModernCommentParts(source)
   for (const [path, xml] of Object.entries(generated)) setText(pkg, path, xml)
   return source
@@ -140,7 +169,7 @@ export async function reconcileComments(
     warnings.push('Comparison output dropped comments; restored them from the source documents.')
     outputSnap = restoreFromSources(outputPkg, revisedSnap, baseSnap)
   } else {
-    outputSnap = enrich(outputSnap, [revisedSnap, baseSnap])
+    outputSnap = withAssignedIdentifiers(enrich(outputSnap, [revisedSnap, baseSnap]))
   }
 
   let documentXml = getText(outputPkg, 'word/document.xml') ?? ''

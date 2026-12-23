@@ -1,4 +1,5 @@
 import type { ComparisonJob, PreCleanMode, RecipeFile, UploadedDoc } from '../types'
+import { normalizeOutputFilename } from '../export/filenames'
 
 export interface RecipeValidation {
   ok: boolean
@@ -80,7 +81,7 @@ export function validateRecipe(input: unknown, files: UploadedDoc[], fallbackAut
       errors.push(`${label}: outputFilename must be a relative path without parent segments.`)
     }
     if (outputFilename) {
-      const key = outputFilename.toLowerCase()
+      const key = normalizeOutputFilename(outputFilename)
       if (usedOutputs.has(key)) errors.push(`${label}: duplicate output filename "${outputFilename}".`)
       usedOutputs.add(key)
     }

@@ -1,6 +1,7 @@
 import JSZip from 'jszip'
 import type { PairResult } from '../types'
 import { commentDiffToHtml, commentDiffToMarkdown } from '../ooxml/commentDiff'
+import { duplicateOutputFilenameMessage } from './filenames'
 
 export function downloadBlob(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob)
@@ -21,10 +22,13 @@ export function downloadText(filename: string, text: string, type: string): void
   downloadBlob(filename, new Blob([text], { type }))
 }
 
-export async function downloadResultsZip(
+export async function buildResultsZipBytes(
   results: PairResult[],
   includeReports: boolean,
-): Promise<void> {
+): Promise<Uint8Array> {
+  const duplicateMessage = duplicateOutputFilenameMessage(results.map((result) => result.outputFilename))
+  if (duplicateMessage) throw new Error(duplicateMessage)
+
   const zip = new JSZip()
   for (const result of results) {
     zip.file(result.outputFilename, result.redline)
@@ -34,6 +38,15 @@ export async function downloadResultsZip(
     zip.file(`${stem}.comments.md`, commentDiffToMarkdown(result.commentReport))
     zip.file(`${stem}.comments.html`, commentDiffToHtml(result.commentReport))
   }
-  const blob = await zip.generateAsync({ type: 'blob' })
-  downloadBlob('counsel-redline-export.zip', blob)
+  return zip.generateAsync({ type: 'uint8array' })
+}
+
+export async function downloadResultsZip(
+  results: PairResult[],
+  includeReports: boolean,
+): Promise<void> {
+  const bytes = await buildResultsZipBytes(results, includeReports)
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  downloadBlob('counsel-redline-export.zip', new Blob([copy.buffer], { type: 'application/zip' }))
 }
