@@ -73,20 +73,12 @@ button.linkish {
   margin-bottom: 1rem;
 }
 
-.topbar, .panel-head, .dropzone, .result-head, .top-actions, .row-actions, .drop-actions, .job-meta, .metrics {
+.topbar, .panel-head, .dropzone, .result-head, .row-actions, .drop-actions, .job-meta, .metrics {
   display: flex;
   gap: 0.75rem;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-}
-
-.eyebrow {
-  margin: 0;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  font-size: 0.72rem;
-  color: #1f4d3a;
 }
 
 h1, h2, h3 {
@@ -96,17 +88,7 @@ h1, h2, h3 {
 }
 
 h1 { font-size: 2.4rem; }
-.lede, .muted, .empty { color: #5c675f; }
-.lede { max-width: 42rem; }
-
-.privacy-badge {
-  background: #e7f0ea;
-  color: #1f4d3a;
-  border: 1px solid #bfd3c6;
-  border-radius: 999px;
-  padding: 0.45rem 0.8rem;
-  font-size: 0.86rem;
-}
+.muted, .empty { color: #5c675f; }
 
 .status-row {
   padding: 0.8rem 1.1rem;
@@ -119,7 +101,6 @@ h1 { font-size: 2.4rem; }
   background: #ece7dc;
 }
 
-.pill.ready { background: #e7f0ea; color: #1f4d3a; }
 .pill.error { background: #f8e6e2; color: #8a2f24; }
 
 .dropzone.over {

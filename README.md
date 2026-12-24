@@ -10,11 +10,11 @@ Browser-local comparison desk for modern Word contracts. Uploaded `.docx` files 
 - Produce Word redlines with `w:ins`, `w:del`, and move markup
 - Preserve `comments.xml`, `commentsExtended.xml`, `commentsIds.xml`, and `commentsExtensible.xml`
 - Show a comment diff report and export a ZIP
-- Build a sanitized set manifest for copy-paste or optional in-browser LLM recipe generation
+- Build a sanitized set manifest and prompt for copy-paste recipe generation
 
 ## Privacy
 
-Document bytes are never uploaded. Optional LLM calls send only the sanitized manifest: file IDs, filenames, paths, sizes, timestamps, and optional title/author/heading metadata.
+Document bytes are never uploaded. The copied prompt includes only the sanitized manifest: file IDs, filenames, paths, sizes, timestamps, and optional title/author/heading metadata.
 
 ## Scripts
 
