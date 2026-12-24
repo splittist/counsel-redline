@@ -150,14 +150,6 @@ export interface PairResult {
   warnings: string[]
 }
 
-export interface LlmSettings {
-  provider: 'openai-compatible' | 'anthropic'
-  baseUrl: string
-  apiKey: string
-  model: string
-  persist: 'local' | 'session'
-}
-
 export interface AppSettings {
   author: string
   suppressFormatting: boolean

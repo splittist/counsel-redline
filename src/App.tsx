@@ -12,13 +12,11 @@ import {
 } from './matching/heuristic'
 import { commentDiffToHtml, commentDiffToMarkdown } from './ooxml/commentDiff'
 import { buildManifest, buildRecipePrompt } from './recipe/manifest'
-import { generateRecipeWithLlm, loadLlmSettings, saveLlmSettings } from './recipe/llm'
 import { recipeFromJobs, validateRecipe } from './recipe/validate'
 import { buildSampleDealSet } from './samples/dealSet'
 import type {
   AppSettings,
   ComparisonJob,
-  LlmSettings,
   PairResult,
   PreCleanMode,
   UploadedDoc,
@@ -68,7 +66,6 @@ export default function App() {
   const [jobs, setJobs] = useState<ComparisonJob[]>([])
   const [results, setResults] = useState<PairResult[]>([])
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
-  const [llm, setLlm] = useState<LlmSettings>(() => loadLlmSettings())
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [engineState, setEngineState] = useState<'warming' | 'ready' | 'error'>('warming')
   const [engineError, setEngineError] = useState('')
@@ -247,55 +244,26 @@ export default function App() {
     const manifest = buildManifest(files, settings.includeMetadataInManifest)
     const prompt = buildRecipePrompt(manifest, instructions)
     await navigator.clipboard.writeText(prompt)
-    setProgress('Copied prompt and sanitized manifest. Document bodies were not included.')
-  }
-
-  async function generateRecipe() {
-    setBusy(true)
-    try {
-      saveLlmSettings(llm)
-      const manifest = buildManifest(files, settings.includeMetadataInManifest)
-      const prompt = buildRecipePrompt(manifest, instructions)
-      const text = await generateRecipeWithLlm(llm, prompt)
-      setPaste(text)
-      applyRecipeText(text)
-    } catch (error) {
-      setRecipeMessages({
-        errors: [error instanceof Error ? error.message : String(error)],
-        warnings: [],
-        success: '',
-      })
-    } finally {
-      setBusy(false)
-    }
+    setProgress('Copied prompt.')
   }
 
   return (
     <div className="shell">
       <header className="topbar">
-        <div>
-          <p className="eyebrow">Local contract comparison</p>
-          <h1>Counsel Redline</h1>
-          <p className="lede">
-            Compare Word contracts in the browser and download native tracked-change redlines with
-            modern comment threads intact.
-          </p>
-        </div>
-        <div className="top-actions">
-          <span className="privacy-badge">100% Local — Files Never Leave Your Browser</span>
-          <button className="ghost" onClick={() => setSettingsOpen(true)}>
-            Settings
-          </button>
-        </div>
+        <h1>Counsel Redline</h1>
+        <button className="ghost" onClick={() => setSettingsOpen(true)}>
+          Settings
+        </button>
       </header>
 
-      <section className="status-row">
-        <span className={`pill ${engineState}`}>
-          Engine {engineState === 'ready' ? 'ready' : engineState === 'warming' ? 'warming up' : engineState}
-        </span>
-        <span className="muted">docxodus 17.3.0 · DocxDiff · Web Worker</span>
-        {engineError ? <span className="error-text">{engineError}</span> : null}
-      </section>
+      {engineState !== 'ready' ? (
+        <section className="status-row">
+          <span className={`pill ${engineState}`}>
+            {engineState === 'warming' ? 'Comparison engine starting' : 'Comparison engine unavailable'}
+          </span>
+          {engineError ? <span className="error-text">{engineError}</span> : null}
+        </section>
+      ) : null}
 
       <section
         className={`dropzone ${dragOver ? 'over' : ''}`}
@@ -310,10 +278,7 @@ export default function App() {
           void filesFromDrop(event.nativeEvent).then(addFiles)
         }}
       >
-        <div>
-          <h2>Drop contracts or folders</h2>
-          <p>Only .docx files are read. Relative folder paths are preserved when the browser provides them.</p>
-        </div>
+        <h2>Drop contracts or folders</h2>
         <div className="drop-actions">
           <button onClick={() => fileInput.current?.click()}>Add files</button>
           <button className="ghost" onClick={() => folderInput.current?.click()}>
@@ -353,7 +318,7 @@ export default function App() {
           <span className="muted">{files.length} file{files.length === 1 ? '' : 's'}</span>
         </div>
         {files.length === 0 ? (
-          <p className="empty">Load the sample deal set or drop MSA and NDA drafts to begin.</p>
+          <p className="empty">No files loaded.</p>
         ) : (
           <div className="table-wrap">
             <table>
@@ -425,7 +390,7 @@ export default function App() {
           }}
         />
         {jobs.length === 0 ? (
-          <p className="empty">Auto-matched pairs appear here after files are loaded. You can edit every pair.</p>
+          <p className="empty">No comparisons yet.</p>
         ) : (
           <div className="matrix">
             {jobs.map((job) => (
@@ -510,7 +475,6 @@ export default function App() {
       <section className="panel">
         <div className="panel-head">
           <h2>Recipe assistant</h2>
-          <span className="muted">Manifest only — never contract body text</span>
         </div>
         <div className="chips">
           {PRESETS.map((preset) => (
@@ -527,15 +491,9 @@ export default function App() {
         />
         <div className="row-actions">
           <button onClick={() => void copyPrompt()} disabled={!files.length}>
-            Copy Prompt + Manifest
-          </button>
-          <button className="ghost" onClick={() => void generateRecipe()} disabled={!files.length || busy}>
-            Generate Recipe
+            Copy prompt
           </button>
         </div>
-        <p className="muted">
-          Optional API mode sends only the sanitized manifest to the endpoint you configure. Keys stay in this browser.
-        </p>
         <textarea
           value={paste}
           onChange={(event) => setPaste(event.target.value)}
@@ -577,7 +535,7 @@ export default function App() {
         </div>
         {duplicateResultOutputs ? <p className="error-text">{duplicateResultOutputs}</p> : null}
         {results.length === 0 ? (
-          <p className="empty">Run the matrix to produce redlines, revision counts, and comment diff reports.</p>
+          <p className="empty">No results yet.</p>
         ) : (
           results.map((result) => (
             <article className="result" key={result.jobId}>
@@ -718,7 +676,7 @@ export default function App() {
                 checked={settings.includeMetadataInManifest}
                 onChange={(event) => setSettings({ ...settings, includeMetadataInManifest: event.target.checked })}
               />
-              Include title, author, and first heading in the LLM manifest
+              Include title, author, and first heading in the prompt
             </label>
             <label className="check">
               <input
@@ -754,62 +712,6 @@ export default function App() {
                 <option value="reject">reject</option>
               </select>
             </label>
-            <h3>Optional in-browser LLM</h3>
-            <p className="muted">Only the sanitized manifest is sent. Contract files stay in this browser.</p>
-            <label>
-              Provider
-              <select
-                value={llm.provider}
-                onChange={(event) =>
-                  setLlm({ ...llm, provider: event.target.value as LlmSettings['provider'] })
-                }
-              >
-                <option value="openai-compatible">OpenAI-compatible / Ollama</option>
-                <option value="anthropic">Anthropic</option>
-              </select>
-            </label>
-            <label>
-              Base URL
-              <input value={llm.baseUrl} onChange={(event) => setLlm({ ...llm, baseUrl: event.target.value })} />
-            </label>
-            <label>
-              Model
-              <input value={llm.model} onChange={(event) => setLlm({ ...llm, model: event.target.value })} />
-            </label>
-            <label>
-              API key
-              <input
-                type="password"
-                value={llm.apiKey}
-                onChange={(event) => setLlm({ ...llm, apiKey: event.target.value })}
-              />
-            </label>
-            <label>
-              Key storage
-              <select
-                value={llm.persist}
-                onChange={(event) => setLlm({ ...llm, persist: event.target.value as LlmSettings['persist'] })}
-              >
-                <option value="session">Session only</option>
-                <option value="local">This browser</option>
-              </select>
-            </label>
-            <div className="row-actions">
-              <button
-                className="ghost"
-                onClick={() =>
-                  setLlm({
-                    ...llm,
-                    provider: 'openai-compatible',
-                    baseUrl: 'http://localhost:11434/v1',
-                    model: 'llama3.1',
-                  })
-                }
-              >
-                Use local Ollama
-              </button>
-              <button onClick={() => saveLlmSettings(llm)}>Save LLM settings</button>
-            </div>
           </div>
         </aside>
       ) : null}
